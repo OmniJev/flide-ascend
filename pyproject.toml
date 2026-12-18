@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "flide-ascend"
+version = "0.1.0"
+description = "Ascend NPU backend for Flide"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+dependencies = ["flide>=0.2.4", "transformers>=5.2", "packaging"]
+
+[project.entry-points."flide.formats"]
+ascend_audio = "flide_ascend.formats.audio:AscendAudio"
+
+[project.entry-points."flide.platforms"]
+npu = "flide_ascend.platform"
+
+[tool.setuptools.packages.find]
+include = ["flide_ascend*"]
+
+[project.urls]
+Homepage = "https://flide.org"
+Repository = "https://github.com/OmniJev/flide-ascend"
+Documentation = "https://github.com/OmniJev/flide-ascend/blob/main/docs/README.md"

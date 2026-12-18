@@ -1,0 +1,53 @@
+name: PyPI
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:  # Select the published release tag.
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: github.repository == 'OmniJev/flide-ascend' && github.ref_type == 'tag' && !github.event.release.prerelease
+    runs-on: ubuntu-latest
+    environment: pypi
+    concurrency: pypi-${{ github.ref }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Verify release assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$GITHUB_REF_NAME
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          repo=$GITHUB_REPOSITORY
+          gh release view "$tag" -R "$repo" --json isDraft,isPrerelease |
+            jq -e '(.isDraft == false) and (.isPrerelease == false)'
+          base=flide_ascend-${tag#v}
+          wheel=$base-py3-none-any.whl
+          sdist=$base.tar.gz
+          mkdir assets dist
+          # Release assets may finish uploading after the published event.
+          for attempt in {1..30}; do
+            if gh release download "$tag" -R "$repo" -D assets --clobber \
+                -p "$wheel" -p "$sdist" -p SHA256SUMS &&
+                test -s "assets/$wheel" && test -s "assets/$sdist" && test -s assets/SHA256SUMS; then
+              break
+            fi
+            sleep 10
+          done
+          for file in "$wheel" "$sdist"; do
+            digest=$(awk -v path="packages/$file" '$2 == path {print $1}' assets/SHA256SUMS)
+            [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
+            echo "$digest  assets/$file" | sha256sum --check
+            mv "assets/$file" dist/
+          done
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
+        with:
+          skip-existing: true

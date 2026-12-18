@@ -1,0 +1,138 @@
+# Run Flide on Ascend
+
+**English** · [简体中文](README_zh.md)
+
+Only the server needs the plugin. Text, audio and image requests all use Flide’s `/v1/systemone` endpoint.
+
+## Installation
+
+On Linux, set up the Ascend driver, CANN 9.2.0 and [uv](https://docs.astral.sh/uv/getting-started/installation/). Load the CANN environment and run the following commands from the repository root.
+
+```bash
+uv venv --python 3.10
+source .venv/bin/activate
+uv pip install --torch-backend=cpu \
+  "torch==2.14.0+cpu" "torch-npu==2.14.0" "flide==0.2.5" "transformers==5.20.2" .
+```
+
+The CPU build of PyTorch supplies the core libraries. `torch-npu` provides the Ascend backend.
+
+<details>
+<summary>Check the driver and device</summary>
+
+```bash
+npu-smi info
+python -c "from flide.platforms import get; get('npu:0').check_device('npu:0')"
+```
+
+The first command lists the devices. The second checks that Flide can load the plugin and access the first visible NPU. It exits silently on success.
+
+</details>
+
+## Start the server
+
+Pass a Hugging Face model ID or a local checkpoint directory to `--model`. This example serves [OneJev1.6-0.8B](https://docs.flide.org/models/onejev/) under the name `onejev`.
+
+```bash
+flide serve --model OmniJev/OneJev1.6-0.8B --name onejev \
+  --device npu:0 --dtype bfloat16 --no-cuda-graphs \
+  --host 127.0.0.1 --port 8000
+```
+
+## Install and serve with Docker
+
+On Linux (x86_64 or ARM64), set Ascend Docker Runtime as the default and build from the repository root. Docker selects the base image for the host CPU. The image includes CANN, Flide 0.2.5 and the Ascend plugin 0.1.0.
+
+```bash
+docker build -t omnijev/flide:ascend .
+docker run --rm --network host -e ASCEND_VISIBLE_DEVICES=0 \
+  -v flide-hf:/data/hf omnijev/flide:ascend
+```
+
+The default command serves OneJev and caches weights in the `flide-hf` volume. To change models, append `serve --model …` and the remaining arguments after the image name, omitting the leading `flide`. Both architectures passed the build and CLI checks. NPU inference in Docker is still unverified. The image has not been published.
+
+## API calls
+
+The examples share port 8000. To switch models, stop the current server and start the next model in the same uv environment. Run `curl` in another terminal on the same server.
+
+### Text
+
+Use the OneJev server above.
+
+```bash
+curl -fsS http://localhost:8000/v1/systemone \
+  -H 'Content-Type: application/json' --data-binary @- <<'JSON'
+{
+  "model": "onejev",
+  "state": "The design review starts at 10 am in Room B.",
+  "questions": {
+    "time": {"type": "choice", "instructions": "When does the review start?", "criteria": {"A": "10 am", "B": "3 pm"}},
+    "room": {"type": "choice", "instructions": "Where is the review?", "criteria": {"A": "Room A", "B": "Room B"}}
+  }
+}
+JSON
+```
+
+OneJev returns `A` for `answers.time.choice` (10 am) and `B` for `answers.room.choice` (Room B).
+
+### Audio
+
+Use a 16 kHz mono, 16-bit PCM file named `speech.wav` in the client’s working directory.
+
+```bash
+flide serve --model FunAudioLLM/Qwen-Audio-3.1-Jev-Tiny --name audio \
+  --format ascend_audio --device npu:0 --dtype bfloat16 --no-cuda-graphs \
+  --host 127.0.0.1 --port 8000
+```
+
+```bash
+curl -fsS http://localhost:8000/v1/systemone \
+  -H 'Content-Type: application/json' --data-binary @- <<JSON
+{
+  "model": "audio",
+  "audio": ["$(base64 -w0 < speech.wav)"],
+  "questions": {
+    "voice": {"type": "noul", "instructions": "Do you hear human speech?"}
+  }
+}
+JSON
+```
+
+`answers.voice.noul` is the probability that the clip contains speech.
+
+### Images
+
+Install torchvision on the server. Put `image.png` in the client’s working directory.
+
+```bash
+uv pip install --torch-backend=cpu "torchvision==0.29.0+cpu"
+flide serve --model Qwen/Qwen3.5-0.8B --name image \
+  --format next_token --device npu:0 --dtype bfloat16 --no-cuda-graphs \
+  --host 127.0.0.1 --port 8000
+```
+
+```bash
+curl -fsS http://localhost:8000/v1/systemone \
+  -H 'Content-Type: application/json' --data-binary @- <<JSON
+{
+  "model": "image",
+  "state": "Look at the image.",
+  "images": ["$(base64 -w0 < image.png)"],
+  "questions": {
+    "text": {"type": "noul", "instructions": "Is there any text in the image?"}
+  }
+}
+JSON
+```
+
+`answers.text.noul` is the probability that the image contains text.
+
+## Benchmark settings
+
+The 910B2 results measure single-request offline latency. Each text model ran one article each from RACE, MultiRC and QuALITY. Audio Tiny ran three speech clips. Speedup divides native latency by plugin latency, including answer checks and excluding model loading. HTTP throughput was not measured.
+
+Gemma used FP16 with `FLIDE_ASCEND_GEMMA_SDPA=1` against native BF16. The other models used BF16 as the baseline. Qwen used a verification threshold of 0.06, OneJev used dual verification on MultiRC, and Audio Tiny used the `mlp` mixed-precision profile.
+
+## Flide documentation
+
+[Server options](https://docs.flide.org/serving/serve/) · [HTTP API](https://docs.flide.org/serving/systemone/) · [Models](https://docs.flide.org/models/) · [Offline inference](https://docs.flide.org/serving/run/) · [Python API](https://docs.flide.org/python/engine/)
