@@ -41,15 +41,15 @@ flide serve --model OmniJev/OneJev1.6-0.8B --name onejev \
 
 ## Install and serve with Docker
 
-On Linux (x86_64 or ARM64), set Ascend Docker Runtime as the default and build from the repository root. Docker selects the base image for the host CPU. The image includes CANN, Flide 0.2.5 and the Ascend plugin 0.1.0.
+On Linux (x86_64 or ARM64), set Ascend Docker Runtime as the default. Docker selects the image for the host CPU. The image includes CANN, Flide 0.2.5 and the Ascend plugin 0.1.0.
 
 ```bash
-docker build -t omnijev/flide:ascend .
+docker pull omnijev/flide:ascend
 docker run --rm --network host -e ASCEND_VISIBLE_DEVICES=0 \
   -v flide-hf:/data/hf omnijev/flide:ascend
 ```
 
-The default command serves OneJev and caches weights in the `flide-hf` volume. To change models, append `serve --model …` and the remaining arguments after the image name, omitting the leading `flide`. Both architectures passed the build and CLI checks. NPU inference in Docker is still unverified. The image has not been published.
+The default command serves OneJev and caches weights in the `flide-hf` volume. To change models, append `serve --model …` and the remaining arguments after the image name, omitting the leading `flide`. Both architectures passed the build and CLI checks. NPU inference in Docker is still unverified.
 
 ## API calls
 

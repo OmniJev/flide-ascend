@@ -41,15 +41,15 @@ flide serve --model OmniJev/OneJev1.6-0.8B --name onejev \
 
 ## 用 Docker 安装并启动
 
-在 Linux（x86_64 或 ARM64）上将 Ascend Docker Runtime 设为默认运行时，再从仓库根目录构建。Docker 会按主机 CPU 架构选择基础镜像。镜像内含 CANN、Flide 0.2.5 和昇腾插件 0.1.0。
+在 Linux（x86_64 或 ARM64）上将 Ascend Docker Runtime 设为默认运行时。Docker 会按主机 CPU 架构选择镜像。镜像内含 CANN、Flide 0.2.5 和昇腾插件 0.1.0。
 
 ```bash
-docker build -t omnijev/flide:ascend .
+docker pull omnijev/flide:ascend
 docker run --rm --network host -e ASCEND_VISIBLE_DEVICES=0 \
   -v flide-hf:/data/hf omnijev/flide:ascend
 ```
 
-默认启动 OneJev，权重缓存在 `flide-hf` 卷中。要切换模型，在镜像名后接 `serve --model …` 及其余参数，省略命令开头的 `flide`。两种架构均已通过构建和命令行检查。镜像尚未发布，容器内的 NPU 推理仍待验证。
+默认启动 OneJev，权重缓存在 `flide-hf` 卷中。要切换模型，在镜像名后接 `serve --model …` 及其余参数，省略命令开头的 `flide`。两种架构均已通过构建和命令行检查。容器内的 NPU 推理仍待验证。
 
 ## 调用
 
