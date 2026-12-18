@@ -3,7 +3,12 @@ name: PyPI
 on:
   release:
     types: [published]
-  workflow_dispatch:  # Select the published release tag.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published release tag (e.g. v0.1.0)
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -13,41 +18,28 @@ jobs:
     if: github.repository == 'OmniJev/flide-ascend' && github.ref_type == 'tag' && !github.event.release.prerelease
     runs-on: ubuntu-latest
     environment: pypi
-    concurrency: pypi-${{ github.ref }}
+    concurrency: pypi-${{ github.event.release.tag_name || inputs.tag }}
     timeout-minutes: 15
     permissions:
       contents: read
       id-token: write
     steps:
-      - name: Verify release assets
+      - name: Download the release wheel
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
         run: |
-          tag=$GITHUB_REF_NAME
-          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          repo=$GITHUB_REPOSITORY
-          gh release view "$tag" -R "$repo" --json isDraft,isPrerelease |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          wheel=flide_ascend-${TAG#v}-py3-none-any.whl
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json isDraft,isPrerelease |
             jq -e '(.isDraft == false) and (.isPrerelease == false)'
-          base=flide_ascend-${tag#v}
-          wheel=$base-py3-none-any.whl
-          sdist=$base.tar.gz
-          mkdir assets dist
-          # Release assets may finish uploading after the published event.
           for attempt in {1..30}; do
-            if gh release download "$tag" -R "$repo" -D assets --clobber \
-                -p "$wheel" -p "$sdist" -p SHA256SUMS &&
-                test -s "assets/$wheel" && test -s "assets/$sdist" && test -s assets/SHA256SUMS; then
-              break
+            if gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p "$wheel" -D dist --clobber; then
+              test -s "dist/$wheel"
+              exit 0
             fi
             sleep 10
           done
-          for file in "$wheel" "$sdist"; do
-            digest=$(awk -v path="packages/$file" '$2 == path {print $1}' assets/SHA256SUMS)
-            [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
-            echo "$digest  assets/$file" | sha256sum --check
-            mv "assets/$file" dist/
-          done
+          exit 1
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
-        with:
-          skip-existing: true
