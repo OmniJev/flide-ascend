@@ -6,13 +6,13 @@ Only the server needs the plugin. Text, audio and image requests all use Flideâ€
 
 ## Installation
 
-On Linux, set up the Ascend driver, CANN 9.2.0 and [uv](https://docs.astral.sh/uv/getting-started/installation/). Load the CANN environment and run the following commands from the repository root.
+On Linux, set up the Ascend driver, CANN 9.2.0 and [uv](https://docs.astral.sh/uv/getting-started/installation/). Load the CANN environment and run the following commands.
 
 ```bash
 uv venv --python 3.10
 source .venv/bin/activate
 uv pip install --torch-backend=cpu \
-  "torch==2.14.0+cpu" "torch-npu==2.14.0" "flide==0.2.5" "transformers==5.20.2" .
+  "torch==2.14.0+cpu" "torch-npu==2.14.0" "flide==0.2.5" "transformers==5.20.2" flide-ascend
 ```
 
 The CPU build of PyTorch supplies the core libraries. `torch-npu` provides the Ascend backend.
@@ -41,7 +41,7 @@ flide serve --model OmniJev/OneJev1.6-0.8B --name onejev \
 
 ## Install and serve with Docker
 
-On Linux (x86_64 or ARM64), set Ascend Docker Runtime as the default. Docker selects the image for the host CPU. The image includes CANN, Flide 0.2.5 and the Ascend plugin 0.1.0.
+On Linux (x86_64 or ARM64), set Ascend Docker Runtime as the default. Docker pulls the matching architecture for your host. The [`omnijev/flide:ascend`](https://hub.docker.com/r/omnijev/flide/tags?name=ascend) image on Docker Hub includes CANN, Flide 0.2.5 and Flide Ascend 0.1.0.
 
 ```bash
 docker pull omnijev/flide:ascend

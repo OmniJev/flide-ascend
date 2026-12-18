@@ -28,13 +28,13 @@ On an Ascend 910B2, Open-Jev 2B read a QuALITY article and scored 56 options acr
 
 ## Quick start
 
-On a Linux server with the Ascend driver and CANN 9.2.0 loaded, use [uv](https://docs.astral.sh/uv/getting-started/installation/) from the repository root.
+On a Linux server with the Ascend driver and CANN 9.2.0 loaded, use [uv](https://docs.astral.sh/uv/getting-started/installation/).
 
 ```bash
 uv venv --python 3.10
 source .venv/bin/activate
 uv pip install --torch-backend=cpu \
-  "torch==2.14.0+cpu" "torch-npu==2.14.0" "flide==0.2.5" "transformers==5.20.2" .
+  "torch==2.14.0+cpu" "torch-npu==2.14.0" "flide==0.2.5" "transformers==5.20.2" flide-ascend
 ```
 
 Start the server on the first visible NPU. This example uses OneJev.

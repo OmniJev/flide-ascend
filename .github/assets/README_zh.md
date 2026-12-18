@@ -28,13 +28,13 @@
 
 ## 快速开始
 
-在已加载 CANN 9.2.0 环境的昇腾 Linux 服务器上，从仓库根目录用 [uv](https://docs.astral.sh/uv/getting-started/installation/) 安装。
+在已加载 CANN 9.2.0 环境的昇腾 Linux 服务器上，用 [uv](https://docs.astral.sh/uv/getting-started/installation/) 安装。
 
 ```bash
 uv venv --python 3.10
 source .venv/bin/activate
 uv pip install --torch-backend=cpu \
-  "torch==2.14.0+cpu" "torch-npu==2.14.0" "flide==0.2.5" "transformers==5.20.2" .
+  "torch==2.14.0+cpu" "torch-npu==2.14.0" "flide==0.2.5" "transformers==5.20.2" flide-ascend
 ```
 
 在第一张可见的 NPU 上启动服务。下面以 OneJev 为例。

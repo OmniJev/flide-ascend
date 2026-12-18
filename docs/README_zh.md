@@ -6,13 +6,13 @@
 
 ## 安装
 
-在 Linux 服务器上准备好昇腾驱动、CANN 9.2.0 和 [uv](https://docs.astral.sh/uv/getting-started/installation/)。加载 CANN 环境后，在仓库根目录运行以下命令。
+在 Linux 服务器上准备好昇腾驱动、CANN 9.2.0 和 [uv](https://docs.astral.sh/uv/getting-started/installation/)。加载 CANN 环境后，运行以下命令。
 
 ```bash
 uv venv --python 3.10
 source .venv/bin/activate
 uv pip install --torch-backend=cpu \
-  "torch==2.14.0+cpu" "torch-npu==2.14.0" "flide==0.2.5" "transformers==5.20.2" .
+  "torch==2.14.0+cpu" "torch-npu==2.14.0" "flide==0.2.5" "transformers==5.20.2" flide-ascend
 ```
 
 PyTorch 使用 CPU 发行包，`torch-npu` 提供昇腾后端。
@@ -41,7 +41,7 @@ flide serve --model OmniJev/OneJev1.6-0.8B --name onejev \
 
 ## 用 Docker 安装并启动
 
-在 Linux（x86_64 或 ARM64）上将 Ascend Docker Runtime 设为默认运行时。Docker 会按主机 CPU 架构选择镜像。镜像内含 CANN、Flide 0.2.5 和昇腾插件 0.1.0。
+在 Linux（x86_64 或 ARM64）上将 Ascend Docker Runtime 设为默认运行时。Docker 会根据主机 CPU 架构选择镜像。Docker Hub 上的 [`omnijev/flide:ascend`](https://hub.docker.com/r/omnijev/flide/tags?name=ascend) 包含 CANN、Flide 0.2.5 和 Flide Ascend 0.1.0。
 
 ```bash
 docker pull omnijev/flide:ascend
