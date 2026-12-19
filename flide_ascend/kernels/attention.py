@@ -28,6 +28,16 @@ class PackedRanges:
             raise ValueError("packed Gemma requires all queries")
         return self
 
+    def additive(self, length, dtype):
+        """Materialize only the two causal intervals for a short Gemma stream."""
+        if length != self.ranges.size(1):
+            raise ValueError("inconsistent packed token count")
+        key = torch.arange(length, device=self.ranges.device, dtype=self.ranges.dtype)
+        lo, hi, start, end = self.ranges[:, :, None]
+        visible = ((lo <= key) & (key < hi)) | ((start <= key) & (key < end))
+        mask = torch.zeros((length, length), device=key.device, dtype=dtype)
+        return mask.masked_fill_(~visible, torch.finfo(dtype).min)[None, None]
+
     def attend(self, q, k, v, scale):
         from .packed_ops import packed
 
@@ -287,8 +297,19 @@ def _guard_cache(k, v, visible, groups, length, *, shared=False):
 
 def decoder_attention(q, k, v, mask, scale, prefix=None, *, use_triton=None):
     """[B,H,T,D] decoder attention. A terminal fork only reads its shared prefix."""
+    if q.ndim != 4 or k.ndim != 4 or k.shape != v.shape:
+        raise ValueError("invalid decoder QKV layout")
     batch, heads, length, dim = q.shape
-    groups = heads // k.size(1)
+    kv = k.size(1)
+    if (not heads or not kv or heads % kv or not dim
+            or k.size(0) != batch or k.size(-1) != dim):
+        raise ValueError("invalid decoder head layout")
+    if prefix is not None:
+        pk, pv = prefix
+        if (pk.ndim != 4 or pk.shape != pv.shape or pk.shape != (1, kv, pk.size(2), dim)
+                or k.size(2) != length):
+            raise ValueError("invalid terminal fork layout")
+    groups = heads // kv
     if use_triton is None:
         use_triton = os.getenv("FLIDE_ASCEND_PACKED_TRITON") == "1"
     if prefix is None and batch == 1 and length and use_triton:
@@ -337,12 +358,8 @@ def decoder_attention(q, k, v, mask, scale, prefix=None, *, use_triton=None):
         if mask is not None and mask.dtype == torch.bool and length == 1:
             result = result.masked_fill(~mask.any(-1, keepdim=True), 0)
         return result if hits is None else result.masked_fill(hits, torch.nan)
-    pk, pv = prefix
-    if pk.size(0) != 1 or pk.shape != pv.shape or pk.size(1) != k.size(1):
-        raise ValueError("expected one shared prefix per KV head")
     # Fold branches and query groups into the rows of each KV head's product.
     # Broadcasting the prefix across B and G in matmul can make a full copy.
-    kv = k.size(1)
     grouped = q.reshape(batch, kv, groups * length, dim)
 
     prefix_mask, suffix_mask = (None, None) if visible is None else visible.split((pk.size(2), length), -1)

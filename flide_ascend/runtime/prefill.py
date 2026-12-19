@@ -4,6 +4,8 @@ from threading import Lock
 
 import torch
 
+from .replay import discard_on_error
+
 
 def bucket_length(length):
     """Round the time axis only. Long sequences stay eager."""
@@ -23,6 +25,7 @@ class Prefill:
         self.capacity = int(os.getenv("FLIDE_ASCEND_GRAPH_CAPACITY", "4")) if self.enabled else 4
         if not 1 <= self.capacity <= 32:
             raise ValueError("graph capacity must be between 1 and 32")
+        self.batch_buckets = embeds and os.getenv("FLIDE_ASCEND_GRAPH_ROWS") == "1"
         self.graphs = {}
         self.lock = Lock()
         self.replays = self.pad_tokens = self.fallbacks = 0
@@ -82,6 +85,15 @@ class Prefill:
         if (not self.enabled or x.device.type not in ('cuda', 'npu') or width is None
                 or not torch.is_inference_mode_enabled() or self.decoder.training):
             return self._output(self.eager(x), reads, static=False)
+        rows = len(x)
+        original = x
+        if self.batch_buckets:
+            if rows < 4 or rows > 64:
+                self.fallbacks += 1
+                return self._output(self.eager(x), reads, static=False)
+            size = 1 << (rows - 1).bit_length()
+            if size > rows:
+                x = torch.cat((x, x.new_zeros((size - rows, *x.shape[1:]))))
         if not self.bucketed:
             width = x.shape[1]
         api = torch.cuda if x.is_cuda else torch.npu
@@ -92,12 +104,14 @@ class Prefill:
             if key not in self.graphs:
                 if len(self.graphs) >= self.capacity:
                     self.fallbacks += 1
-                    return self._output(self.eager(x), reads, static=False)
+                    return self._output(self.eager(original), reads, static=False)
                 self.graphs[key] = self._capture(api, stream, x, width)
             else:
                 self.stage(self.graphs[key][1], x)
             graph, _, result, _ = self.graphs[key]
-            graph.replay()
+            with discard_on_error(self.graphs, key):
+                graph.replay()
+                output = self._output(result[:rows, :x.shape[1]], reads, static=True)
             self.replays += 1
-            self.pad_tokens += len(x) * (width - x.shape[1])
-            return self._output(result[:, :x.shape[1]], reads, static=True)
+            self.pad_tokens += len(x) * width - rows * x.shape[1]
+            return output

@@ -63,6 +63,10 @@ JSON
 
 更多模型和使用详情，请参阅[本项目文档](../../docs/README_zh.md)和 [Flide 官方文档](https://docs.flide.org/models/)。
 
+## 并发推理
+
+0.1.1 在兼容的 910B 上自动合批短请求，并在多篇文本间复用各自的文章前缀。语音服务使用 `--format ascend_audio`。客户端继续调用相同的 API。[默认配置和并发测试](../../docs/README_zh.md#并发推理)
+
 ## 模型与性能
 
 在本次昇腾 910B2 测试中，Flide 与原生实现的首选答案全部一致。

@@ -41,7 +41,7 @@ flide serve --model OmniJev/OneJev1.6-0.8B --name onejev \
 
 ## 用 Docker 安装并启动
 
-在 Linux（x86_64 或 ARM64）上将 Ascend Docker Runtime 设为默认运行时。Docker 会根据主机 CPU 架构选择镜像。Docker Hub 上的 [`omnijev/flide:ascend`](https://hub.docker.com/r/omnijev/flide/tags?name=ascend) 包含 CANN、Flide 0.2.5 和 Flide Ascend 0.1.0。
+在 Linux（x86_64 或 ARM64）上将 Ascend Docker Runtime 设为默认运行时。Docker 会根据主机 CPU 架构选择镜像。Docker Hub 上的 [`omnijev/flide:ascend`](https://hub.docker.com/r/omnijev/flide/tags?name=ascend) 发布标签会随发布更新。此目录的 Dockerfile 构建包含 CANN、Flide 0.2.5 和 Flide Ascend 0.1.1 的镜像。
 
 ```bash
 docker pull omnijev/flide:ascend
@@ -126,6 +126,23 @@ JSON
 ```
 
 `answers.text.noul` 是模型判断「图中有文字」的概率。
+
+## 并发推理
+
+0.1.1 在 910B 上默认将独立短请求合并为扁平序列，合并线性投影，并让同一篇文章的多个问题共享前缀。Qwen 系列需要 BF16 和原生 GDN 支持。Gemma 4 E2B 的短请求使用密集掩码，建议指定 `--dtype float16`。Audio Tiny 使用 `--format ascend_audio --dtype bfloat16`，默认以 FP32 运行编码器、适配器和决策头。上述命令无需额外环境变量。
+
+如需排查问题，在启动服务前设置下列变量，重启服务生效。
+
+| 默认配置 | 作用 |
+|---|---|
+| `FLIDE_ASCEND_TEXT_FLAT=1` | 短文本合批 |
+| `FLIDE_ASCEND_DOCUMENT_BATCH=1` | 多篇文章分叉。与前一项同时设为 0 可关闭文本合批 |
+| `FLIDE_ASCEND_AUDIO_PROFILE=flat_packed` | 变长音频合批。设为 `default` 可恢复逐段编码 |
+| `FLIDE_ASCEND_AUDIO_PRECISION=encoder` | 设为 `bf16` 可关闭自动升精度 |
+| `FLIDE_ASCEND_SDPA_BUCKETS=1` | 按长度合批短序列注意力。设为 0 可恢复逐段计算 |
+| `FLIDE_ASCEND_FLAT_GRAPH=0` | 默认关闭一维图回放 |
+
+单张 910B3 上，8 个客户端错峰连续请求，五个模型相对原生独立推理的 P50 加速为 **3.93–9.44 倍**。Audio Tiny 在 32 并发下达到 **53.23 请求/秒**。三轮短测中，567 次回答有 565 次首选一致，两次分歧的原生前两项概率差均小于 0.05。另测的语音诊断组 48 次回答中有两次近平局分歧。HTTP 结果 · 早期突发测试
 
 ## 测试配置
 

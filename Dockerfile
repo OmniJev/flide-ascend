@@ -17,7 +17,7 @@ RUN TORCH_DEVICE_BACKEND_AUTOLOAD=0 flide serve --help >/dev/null \
 
 LABEL org.opencontainers.image.ref.name="ascend" \
       org.opencontainers.image.source="https://github.com/OmniJev/flide-ascend" \
-      org.flide.ascend.version="0.1.0"
+      org.flide.ascend.version="0.1.1"
 
 # Initialize CANN as in the base image, then pass the container arguments to Flide.
 ENTRYPOINT ["/bin/bash", "-c", "source /usr/local/Ascend/ascend-toolkit/set_env.sh && \

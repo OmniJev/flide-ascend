@@ -3,6 +3,37 @@
 import torch
 
 
+def wide_plan(prefix, lengths, *, limit_padding=False):
+    """Minimize launches, then padding, for length-ordered terminal branches."""
+    if prefix < 0 or not lengths or min(lengths) <= 0:
+        raise ValueError("expected nonempty branches and a nonnegative prefix")
+    n = len(lengths)
+    order = sorted(range(n), key=lengths.__getitem__, reverse=True)
+    best = [(0, 0, n)] * (n + 1)
+    for start in range(n - 1, -1, -1):
+        width = lengths[order[start]]
+        choices = []
+        useful = 0
+        for stop in range(start + 1, min(start + 8, n) + 1):
+            size = stop - start
+            tokens = size * (prefix + width)
+            if size > 1 and (tokens > 32768 or width * tokens > 2**22):
+                break
+            useful += lengths[order[stop - 1]]
+            if limit_padding and 8 * size * width > 9 * useful:
+                break
+            calls, cost, _ = best[stop]
+            choices.append((calls + 1, cost + size * width, stop))
+        best[start] = min(choices)
+    groups = []
+    start = 0
+    while start < n:
+        stop = best[start][2]
+        groups.append((start, stop))
+        start = stop
+    return order, groups
+
+
 class Execution:
     def __init__(self, batch):
         self.batch = batch
@@ -145,14 +176,20 @@ class Readout:
             hidden, self.suffix_index, self.suffix_offset, len(self.lengths), chunk
         )
 
-    def reorder_suffixes(self, order):
-        """Move only pending read metadata. Destinations keep the original request order."""
-        start = self.suffix_index
+    def _reorder(self, order, start, limit, offset, kind):
         stop = start + len(order)
-        if self.suffix_offset or stop > len(self.lengths) or sorted(order) != list(range(len(order))):
-            raise ValueError("expected a permutation of whole pending suffixes")
+        if offset or stop > limit or sorted(order) != list(range(len(order))):
+            raise ValueError(f"expected a permutation of whole pending {kind}")
         for items in (self.lengths, self.rows):
             items[start:stop] = [items[start + i] for i in order]
+
+    def reorder_prefixes(self, order):
+        """Match prefix reads to the first branch of each reordered job."""
+        self._reorder(order, self.prefix_index, self.jobs, self.prefix_offset, "prefixes")
+
+    def reorder_suffixes(self, order):
+        """Move only pending read metadata. Destinations keep the original request order."""
+        self._reorder(order, self.suffix_index, len(self.lengths), self.suffix_offset, "suffixes")
 
     def suffixes(self, rows):
         for hidden in rows:

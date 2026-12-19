@@ -13,7 +13,9 @@ def _eager(backbone):
         raise ValueError("precision experiments require fresh engines")
     if backbone.dtype != torch.bfloat16:
         raise ValueError("expected BF16 weights")
-    if backbone.prefill.enabled:
+    if (backbone.prefill.enabled
+            or getattr(getattr(backbone, "flat_graph", None), "enabled", False)
+            or getattr(getattr(backbone, "windows", None), "enabled", False)):
         raise ValueError("disable graph replay before precision experiments")
     if backbone.device.type == "npu" and torch.npu.matmul.allow_hf32:
         raise ValueError("disable NPU HF32 matmul before running this experiment")
@@ -319,9 +321,7 @@ class ConfirmForks:
         start = perf_counter()
         response, stats = self.engine.decide(request)
         result, keys = self.confirm(request, response)
-        return result, dict(
-            shared=stats, confirmed=keys, total_s=perf_counter() - start
-        )
+        return result, {"shared": stats, "confirmed": keys, "total_s": perf_counter() - start}
 
 
 class VerifyBranches(ConfirmForks):

@@ -31,3 +31,6 @@ def set_device(device):
     torch = _torch_with_device()
     index = _index(torch, device)
     torch.npu.set_device(0 if index is None else index)
+    import os
+    if os.getenv("FLIDE_ASCEND_DISABLE_HF32", "1") == "1":
+        torch.npu.matmul.allow_hf32 = torch.npu.conv.allow_hf32 = False

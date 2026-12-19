@@ -12,11 +12,16 @@ from transformers import __version__ as transformers_version
 
 from ..kernels.delta import chunk_rule, log_decay
 from ..kernels.delta import normalize as l2norm
+from .projections import project
 
 
 def causal_silu(projected, weight, length):
     """Depthwise four-tap convolution in Flide order, including cached history."""
-    if projected.ndim != 3 or weight.shape != (projected.size(1), 1, 4) or not 0 < length <= projected.size(2):
+    if (
+        projected.ndim != 3
+        or weight.shape != (projected.size(1), 1, 4)
+        or not 0 < length <= projected.size(2)
+    ):
         raise ValueError("invalid causal convolution layout")
     # Only three predecessors can contribute to the first new token.
     x = projected[..., -(length + 3) :].transpose(1, 2).float()
@@ -27,6 +32,85 @@ def causal_silu(projected, weight, length):
     for j in (2, 1, 0):
         acc.addcmul_(x[:, j : j + length], taps[:, j])
     return F.silu(acc).to(projected.dtype)
+
+
+def _native(q, k, v, gate, decay, state, sizes):
+    return torch.ops.npu.npu_chunk_gated_delta_rule(
+        q.contiguous(),
+        k.contiguous(),
+        v.contiguous(),
+        beta=gate.contiguous(),
+        initial_state=state,
+        actual_seq_lengths=sizes,
+        scale=q.size(-1) ** -0.5,
+        g=decay.contiguous(),
+    )
+
+
+def native_segments(q, k, v, gate, decay, segments, *, run=_native):
+    # CANN consumes [stream, head, V, K]. Keep this orientation across both calls.
+    n = segments.roots
+    cut = segments.cut
+    args = (q, k, v, gate, decay)
+    initial = v.new_zeros((n, v.size(1), v.size(2), q.size(2)))
+    first, state = run(*(a[:cut] for a in args), initial, segments.sizes[:n])
+    if not segments.parents:
+        return first
+    inherited = (
+        state.to(initial.dtype).index_select(0, segments.parent_index).contiguous()
+    )
+    leaves, _ = run(*(a[cut:] for a in args), inherited, segments.sizes[n:])
+    return torch.cat((first, leaves), 0)
+
+
+def _reference(q, k, v, gate, decay, segments):
+    from transformers.models.qwen3_5.modeling_qwen3_5 import (
+        torch_chunk_gated_delta_rule,
+    )
+
+    states, outputs = [], []
+    streams = [t.split(segments.lengths) for t in (q, k, v, gate, decay)]
+    for i, (a, b, c, beta, g) in enumerate(zip(*streams, strict=True)):
+        root = i < segments.roots
+        parent = None if root else states[segments.parents[i - segments.roots]]
+        out, final = torch_chunk_gated_delta_rule(
+            a[None],
+            b[None],
+            c[None],
+            g=g[None],
+            beta=beta[None],
+            initial_state=parent,
+            output_final_state=root and bool(segments.parents),
+            use_qk_l2norm_in_kernel=True,
+        )
+        if root:
+            states.append(final)
+        outputs.append(out[0])
+    return torch.cat(outputs)
+
+
+def segmented_delta(layer, x, segments):
+    projected, z, a, b = project(
+        layer, x, "in_proj_qkv", "in_proj_z", "in_proj_a", "in_proj_b"
+    )
+    conv = segments.convolve(layer.conv1d, projected.transpose(1, 2))
+    mixed = F.silu(conv.transpose(1, 2))[0]
+    q, k, v = mixed.split((layer.key_dim, layer.key_dim, layer.value_dim), dim=-1)
+    heads = layer.num_v_heads
+    q, k = (t.reshape(len(t), layer.num_k_heads, layer.head_k_dim) for t in (q, k))
+    if heads != layer.num_k_heads:
+        q, k = (t.repeat_interleave(heads // layer.num_k_heads, dim=1) for t in (q, k))
+    v = v.reshape(len(v), heads, layer.head_v_dim)
+    decay = log_decay(a[0], layer.A_log, layer.dt_bias)
+    gate = b[0].sigmoid()
+    if x.device.type == "npu":
+        out = native_segments(l2norm(q), l2norm(k), v, gate, decay, segments)
+    else:
+        out = _reference(q, k, v, gate, decay, segments)
+    values = layer.norm(
+        out.reshape(-1, layer.head_v_dim), z.reshape(-1, layer.head_v_dim)
+    )
+    return layer.out_proj(values.reshape(1, x.size(1), -1))
 
 
 class ChunkGatedDelta(nn.Module):
@@ -78,6 +162,20 @@ class ChunkGatedDelta(nn.Module):
         cache_params = kwargs.pop("cache", cache_params)
         x, layer = hidden_states, self.layer
         batch, length, _ = x.shape
+        segments = kwargs.pop("segments", None)
+        if segments is not None and (
+            batch != 1
+            or cache_params is not None
+            or attention_mask is not None
+            or self.portable
+            or x.device.type != "npu"
+            or kwargs.get("cu_seq_lens_q") is not None
+            or x.dtype != torch.bfloat16
+            or sum(segments.lengths) != length
+        ):
+            raise ValueError("invalid flat GDN request")
+        if segments is not None:
+            return segmented_delta(layer, x, segments)
         if (
             (cache_params is not None and not self.cache_supported)
             or attention_mask is not None
@@ -115,7 +213,8 @@ class ChunkGatedDelta(nn.Module):
                 projected, index, conv_kernel_size=layer.conv_kernel_size
             )
         if state is None:
-            state = x.new_zeros((batch, heads, dim, dim))
+            streams = batch
+            state = x.new_zeros((streams, heads, dim, dim))
         if self.prepare_kernel is not None:
             q, k, v = self.prepare_kernel(
                 projected, layer.conv1d.weight, length, layer.num_k_heads, heads, dim
@@ -158,17 +257,14 @@ class ChunkGatedDelta(nn.Module):
             )
             final = final.transpose(-1, -2)
         else:
-            output, final = torch.ops.npu.npu_chunk_gated_delta_rule(
+            output, final = _native(
                 q,
                 k,
-                v.contiguous(),
-                beta=gate.flatten(0, 1),
-                initial_state=state,
-                actual_seq_lengths=torch.full(
-                    (batch,), length, device=x.device, dtype=torch.int32
-                ),
-                scale=dim**-0.5,
-                g=decay.flatten(0, 1),
+                v,
+                gate.flatten(0, 1),
+                decay.flatten(0, 1),
+                state,
+                torch.full((batch,), length, device=x.device, dtype=torch.int32),
             )
         if cache_params is not None:
             cache_params.update_recurrent_state(
@@ -236,6 +332,15 @@ def enable_prefill(decoder, *, audio=False):
             and hasattr(layer, "layer_norm_epsilon")
         ):
             block.linear_attn = ChunkGatedDelta(layer, audio=audio)
+
+
+def native_flat(decoder):
+    """Automatic routing requires native variable-length recurrence in every GDN block."""
+    mixers = [block.linear_attn for block in decoder.layers
+              if getattr(block, "linear_attn", None) is not None]
+    return bool(mixers) and all(
+        isinstance(layer, ChunkGatedDelta) and not layer.portable for layer in mixers
+    ) and Version(transformers_version) >= Version("5.20.2")
 
 
 def _start_fp32(module, args, kwargs):

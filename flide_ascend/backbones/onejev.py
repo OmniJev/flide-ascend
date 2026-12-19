@@ -6,19 +6,21 @@ from copy import copy, deepcopy
 from inspect import signature
 
 import torch
+from flide.backbones.base import Backbone
+from flide.formats.base import FINAL
 from packaging.version import Version
 from transformers import __version__ as transformers_version
 
-from flide.backbones.base import Backbone
-from flide.formats.base import FINAL
-
-from ..runtime.execution import Execution
-from .vision import ImageTower, positions, forward_images
-from .fused import install as install_fused
-from ..runtime.sessions import PagedText
-
-from .gdn import enable_prefill, keep_float_residuals
+from ..runtime.execution import Execution, wide_plan
+from ..runtime.flat_graph import FlatGraph
 from ..runtime.prefill import Prefill
+from ..runtime.sessions import PagedText
+from .flat import fits_flat, flat_forward
+from .fused import install as install_fused
+from .gdn import ChunkGatedDelta, enable_prefill, keep_float_residuals, native_flat
+from .projections import prepare
+from .segments import fits_tree, plain_jobs
+from .vision import ImageTower, forward_images, positions
 
 
 def branch_groups(prefix, lengths, adaptive=False):
@@ -27,6 +29,13 @@ def branch_groups(prefix, lengths, adaptive=False):
     width = max(lengths)
     size = max(1, min(16, 2**20 // max(1, width * (prefix + width))))
     fixed = [(i, min(i + size, n)) for i in range(0, n, size)]
+    if adaptive == "wide":
+        order, groups = wide_plan(prefix, lengths, limit_padding=True)
+        # Short requests already fit large batches. Avoid splitting them
+        # solely for less padding, but never exceed the larger KV budget.
+        if len(groups) > len(fixed) and min(n, size) * (prefix + width) <= 32768:
+            return None, fixed
+        return order, groups
     if not adaptive or len(fixed) == 1:
         return None, fixed
     # Longest first: later branches can raise neither the padded width nor
@@ -93,9 +102,8 @@ class Qwen35(PagedText, Backbone):
 
     @classmethod
     def load(cls, model_dir: str, device: str, dtype: str = "bfloat16"):
-        from transformers import AutoConfig, Qwen3_5ForCausalLM
-
         from flide.backbones.load import build, load_into
+        from transformers import AutoConfig, Qwen3_5ForCausalLM
 
         source = AutoConfig.from_pretrained(model_dir, local_files_only=True)
         config = source.get_text_config()
@@ -122,7 +130,14 @@ class Qwen35(PagedText, Backbone):
         enable_prefill(self.lm)
         self.fused = install_fused(self.lm)
         keep_float_residuals(self.lm)
+        self.flat_triton = os.getenv("FLIDE_ASCEND_PACKED_TRITON") == "1"
+        self.flat_graph = FlatGraph(self.lm)
         self.prefill = Prefill(self.lm)
+        auto = "1" if native_flat(self.lm) and not self.fused else "0"
+        self.documents = os.getenv("FLIDE_ASCEND_DOCUMENT_BATCH", auto) == "1"
+        self.flat = os.getenv("FLIDE_ASCEND_TEXT_FLAT", auto) == "1"
+        if self.flat or self.documents:
+            prepare(self.lm)
         # Keep the same routing while regression temporarily disables replay.
         self._fork_short_prefixes = self.fused and not self.prefill.enabled
         self._cache_arg = "cache" if "cache" in signature(self.lm.forward).parameters else "past_key_values"
@@ -131,21 +146,29 @@ class Qwen35(PagedText, Backbone):
         # correctly for one token at a time.
         self._multi_token = Version(transformers_version) >= Version("5.20.2")
         self.direct_single_limit = 0
-        self.adaptive_forks = os.getenv("FLIDE_ASCEND_ADAPTIVE_FORKS") == "1"
+        mode = os.getenv("FLIDE_ASCEND_ADAPTIVE_FORKS")
+        self.adaptive_forks = "wide" if mode == "wide" else mode == "1"
         self.session_states = self._multi_token
-        self.chunk_prefill = self._multi_token and os.getenv("FLIDE_ASCEND_CHUNK_PREFILL", "0") == "1"
+        chunk = os.getenv("FLIDE_ASCEND_CHUNK_PREFILL")
+        self.chunk_prefill = self._multi_token and (
+            chunk == "1" or (chunk == "auto" and any(
+                isinstance(getattr(block, "linear_attn", None), ChunkGatedDelta)
+                for block in self.lm.layers
+            ))
+        )
         self.device, self.dtype = first.device, first.dtype
         self.num_layers = self.lm.config.num_hidden_layers
 
     def shared_decoder(self, private):
         """Clone module state for an eager offline pass, sharing immutable weights."""
-        if self.prefill.enabled or self.model.training:
+        if self.prefill.enabled or self.flat_graph.enabled or self.model.training:
             raise ValueError("requires eager inference")
         memo = {id(p): p for p in self.model.parameters() if id(p) not in private}
         other = copy(self)
         other.model = deepcopy(self.model, memo)
         other.lm = getattr(other.model, "model", other.model)
         other.prefill = Prefill(other.lm)
+        other.flat_graph = FlatGraph(other.lm)
         return other
 
     def vision_positions(self, ids, vision):
@@ -176,7 +199,10 @@ class Qwen35(PagedText, Backbone):
     def _prefix(self, ids, consume, width=1024):
         # Keep only the cache and requested rows between causal chunks.
         cache = None
-        for chunk in ids.split(width if self.chunk_prefill else len(ids)):
+        chunks = ids.split(width) if self.chunk_prefill and len(ids) > width else (ids,)
+        for index, chunk in enumerate(chunks):
+            if index and cache is None:
+                raise RuntimeError("missing GDN cache between prefix chunks")
             hidden, cache = self._sequence(chunk, cache)
             consume(hidden)
             del hidden
@@ -201,6 +227,11 @@ class Qwen35(PagedText, Backbone):
         if (batch.n_jobs == batch.n_branches == 1
                 and batch.n_tokens <= max(512, self.direct_single_limit)):
             return {FINAL: self.prefill(batch.input_ids[None], reads=batch.reads[FINAL])}
+        short = (self.flat and plain_jobs(batch) and fits_flat(batch, 512)
+                 and all(len(j.suffixes) <= 4 or len(j.prefix)<128 for j in batch.jobs))
+        if short or (self.documents and fits_tree(batch)):
+            embeds = self.lm.get_input_embeddings()(batch.input_ids)
+            return {FINAL: flat_forward(self.lm, layout, embeds, tree=not short, use_triton=self.flat_triton, graph=self.flat_graph)}
         output_rows = layout.readout()
         for j, job in enumerate(batch.jobs):
             (lo, hi), = layout.prefix[j]
@@ -229,7 +260,7 @@ class Qwen35(PagedText, Backbone):
                 for start, stop in groups:
                     rows = branches[start:stop]
                     cache = self.branch_cache(prefix_cache, len(rows), stop == count)
-                    ids = torch.nn.utils.rnn.pad_sequence(rows, batch_first=True)
+                    ids = rows[0][None] if len(rows) == 1 else torch.nn.utils.rnn.pad_sequence(rows, batch_first=True)
                     states = self.lm(input_ids=ids, use_cache=True,
                                      **{self._cache_arg: cache}).last_hidden_state
                     output_rows.suffixes(h[:len(row)] for h, row in zip(states, rows))

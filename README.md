@@ -63,6 +63,10 @@ JSON
 
 For more models and details, please refer to [our docs](docs/README.md) and the [Flide docs](https://docs.flide.org/models/).
 
+## Concurrent inference
+
+On compatible 910B devices, 0.1.1 batches short requests and shares each document’s prefix across its questions. For audio, start the server with `--format ascend_audio`. The client API stays the same. [Defaults and benchmark results](docs/README.md#concurrent-inference)
+
 ## Models
 
 In our Ascend 910B2 tests, every top choice matched native inference.

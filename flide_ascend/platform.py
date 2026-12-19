@@ -1,7 +1,8 @@
 """Flide entry point for single-card eager inference."""
 
-from .device import check_device as check_device
-from .device import set_device as set_device
+from .device import check_device, set_device
+
+__all__ = ["check_device", "load_backbone", "set_device", "validate_runtime"]
 
 
 def validate_runtime(*, batch_invariant, adapters, prefill_chunk, session_cache_gb, share):

@@ -2,23 +2,32 @@
 import os
 from copy import copy, deepcopy
 from inspect import signature
+from typing import ClassVar
 
 import torch
-
 from flide.backbones.base import Backbone
 from flide.backbones.load import build, load_into
 from flide.formats.base import FINAL
 
-from ..runtime.execution import Execution
-from .fused import gemma_masks, install as install_fused
-from ..runtime.sessions import PagedText
+from ..runtime.execution import Execution, wide_plan
+from ..runtime.flat_graph import FlatGraph
 from ..runtime.prefill import Prefill
+from ..runtime.sessions import PagedText
+from .fused import gemma_masks
+from .fused import install as install_fused
+from .gemma_flat import gemma_flat
+from .projections import prepare
+from .segments import fits_tree
 
 
-def fork_cache(cache, batch_size, device, last):
+def fork_cache(cache, batch_size, device, last, *, terminal=False, views=None):
     """Dynamic layers append by concatenation. Share the read-only prefix views."""
     from transformers import cache_utils
-    from transformers.cache_utils import DynamicCache, DynamicLayer, DynamicSlidingWindowLayer
+    from transformers.cache_utils import (
+        DynamicCache,
+        DynamicLayer,
+        DynamicSlidingWindowLayer,
+    )
     dummy = getattr(cache_utils, "DummyLayer", None)
 
     if (type(cache) is DynamicCache and not getattr(cache, 'offloading', False)
@@ -27,16 +36,29 @@ def fork_cache(cache, batch_size, device, last):
                     and isinstance(getattr(layer, 'cumulative_length', 0), int)
                     for layer in cache.layers)):
         branch = copy(cache)
+        if terminal:
+            # DecoderAttention reads row zero without calling cache.update.
+            # Shared KV lookups live on the branch, never on the source cache.
+            branch._ascend_terminal = {}
+            return branch
+        if views is not None and batch_size in views:
+            branch.layers = [copy(layer) for layer in views[batch_size]]
+            return branch
         branch.layers = [copy(layer) for layer in cache.layers]
         for layer in branch.layers:
             if type(layer) is dummy or not layer.is_initialized:  # Gemma shared-KV layers own no tensors.
                 continue
             layer.keys = layer.keys.expand(batch_size, -1, -1, -1)
             layer.values = layer.values.expand(batch_size, -1, -1, -1)
+        if views is not None:
+            # Preserve unmodified metadata. DynamicLayer.update replaces K/V.
+            views[batch_size] = [copy(layer) for layer in branch.layers]
         return branch
     branch = cache if last else deepcopy(cache)
     if batch_size > 1:
         branch.reorder_cache(torch.zeros(batch_size, device=device, dtype=torch.long))
+    if terminal:
+        branch._ascend_terminal = {}
     return branch
 
 
@@ -67,33 +89,8 @@ def suffix_groups(prefix, lengths, *, fork, wide=False):
         first = stop
 
 
-def wide_plan(prefix, lengths):
-    """Minimize launches, then padding, for length-ordered terminal branches."""
-    n = len(lengths)
-    order = sorted(range(n), key=lengths.__getitem__, reverse=True)
-    best = [(0, 0, n)] * (n + 1)
-    for start in range(n - 1, -1, -1):
-        width = lengths[order[start]]
-        choices = []
-        for stop in range(start + 1, min(start + 8, n) + 1):
-            size = stop - start
-            tokens = size * (prefix + width)
-            if size > 1 and (tokens > 32768 or width * tokens > 2**22):
-                break
-            calls, cost, _ = best[stop]
-            choices.append((calls + 1, cost + size * width, stop))
-        best[start] = min(choices)
-    groups = []
-    start = 0
-    while start < n:
-        stop = best[start][2]
-        groups.append((start, stop))
-        start = stop
-    return order, groups
-
-
 class DenseText(PagedText, Backbone):
-    architectures = {
+    architectures: ClassVar[dict[str, str]] = {
         'llama': 'LlamaForCausalLM',
         'gemma3': 'Gemma3ForCausalLM',
         'gemma3_text': 'Gemma3ForCausalLM',
@@ -113,7 +110,7 @@ class DenseText(PagedText, Backbone):
         if getattr(text, 'enable_moe_block', False) or getattr(text, 'use_bidirectional_attention', None) == 'all':
             raise ValueError('DenseText requires a dense causal decoder')
         gemma = text.model_type == 'gemma4_text'
-        text._attn_implementation = 'sdpa' if gemma and os.getenv('FLIDE_ASCEND_GEMMA_SDPA') == '1' else 'eager'
+        text._attn_implementation = 'sdpa' if gemma and os.getenv('FLIDE_ASCEND_GEMMA_SDPA', '0' if os.getenv('FLIDE_ASCEND_POINTWISE') == '1' else '1') == '1' else 'eager'
         cpu = torch.device('cpu')
         model = build(arch, text, cpu, getattr(torch, dtype))
         load_into(model, model_dir, cpu, key_map=[(r'^model\.language_model\.', 'model.')],
@@ -135,12 +132,22 @@ class DenseText(PagedText, Backbone):
         self.packed_gemma = (self.gemma and self.fused and not self.wide_forks
                              and os.getenv('FLIDE_ASCEND_PACKED_TRITON') == '1'
                              and os.getenv('FLIDE_ASCEND_FORK_TRITON') != '1')
+        auto = "1" if (self.gemma and self.device.type == "npu"
+                       and self.dtype in (torch.float16, torch.bfloat16)
+                       and not self.wide_forks
+                       and torch.npu.get_device_name(self.device.index).startswith("Ascend910B")) else "0"
+        self.documents = self.gemma and os.getenv("FLIDE_ASCEND_DOCUMENT_BATCH", auto) == "1"
+        self.flat = self.gemma and not self.fused and os.getenv("FLIDE_ASCEND_TEXT_FLAT", auto) == "1"
+        self.flat_graph = FlatGraph(model.model)
         self.prefill = Prefill(model.model)
         self.prefill.enabled &= self.gemma
         self.gemma_triton = self.gemma and os.getenv('FLIDE_ASCEND_GEMMA_TRITON') == '1'
         if self.gemma_triton:
             from ..kernels.gemma_ops import install
             install(model.model)
+        self.documents = self.documents and not self.fused and not self.gemma_triton
+        if self.documents:
+            prepare(self.model.model)
         self.logit_softcap = getattr(self.config, 'final_logit_softcapping', None)
 
     def _sequence(self, ids, cache=None):
@@ -165,10 +172,23 @@ class DenseText(PagedText, Backbone):
         if batch.n_jobs == batch.n_branches == 1:
             # The packed stream is already a single contiguous sequence.
             return {FINAL: self.prefill(batch.input_ids[None], reads=batch.reads[FINAL])}
-        if self.packed_gemma:
+        # Dense SDPA uses quadratic masks. Bound the physical stream, including
+        # all branches, and keep the existing long-prefix and session routes.
+        short_flat = (self.flat and batch.n_jobs > 1 and batch.n_tokens <= 1024
+                      and not batch.marks and not batch.resumes and len(batch.levels) == 1
+                      and all(len(job.prefix) < self.min_prefix or len(job.suffixes) == 1
+                              for job in batch.jobs))
+        # A single dense mask avoids per-document SDPA launches for short
+        # low-precision prompts. Keep graph replay and long documents on the tree.
+        dense_short = short_flat and self.dtype in (torch.bfloat16, torch.float16) and not self.flat_graph.enabled
+        if self.documents and not dense_short and fits_tree(batch):
+            return {FINAL: gemma_flat(self.model.model, batch, self.flat_graph)}
+        if self.packed_gemma or short_flat:
             # Same physical token layout and per-branch rotary positions as
             # Flide Gemma4.forward. Session reads use their own KV store above.
             masks = gemma_masks(batch, self.config.sliding_window)
+            if not self.packed_gemma:
+                masks = {name: mask.additive(batch.n_tokens, self.dtype) for name, mask in masks.items()}
             output = self.model.model(input_ids=batch.input_ids[None], position_ids=batch.positions[None],
                                       attention_mask=masks, use_cache=False)
             return {FINAL: output.last_hidden_state[0].index_select(0, batch.reads[FINAL].long())}
@@ -195,6 +215,8 @@ class DenseText(PagedText, Backbone):
                 branches = [branches[i] for i in order]
             else:
                 groups = suffix_groups(hi - lo, lengths, fork=fork)
+            # Scope shared views to this prefix, including sliding-window lengths.
+            views = {} if fork and self.wide_forks and len(groups) > 1 else None
             for start, stop in groups:
                 rows = branches[start:stop]
                 if not fork:
@@ -202,9 +224,9 @@ class DenseText(PagedText, Backbone):
                 ids = rows[0][None] if len(rows) == 1 else torch.nn.utils.rnn.pad_sequence(rows, batch_first=True)
                 # Right padding is never read. Every group starts from an unmodified prefix.
                 if fork:
-                    branch_cache = fork_cache(cache, len(rows), ids.device, start + len(rows) == len(job.suffixes))
-                    if self.fused:
-                        branch_cache._ascend_terminal = {}
+                    branch_cache = fork_cache(
+                        cache, len(rows), ids.device, stop == len(branches), terminal=self.fused, views=views
+                    )
                     states = self.model.model(input_ids=ids, use_cache=True,
                                               **{self.cache_arg: branch_cache}).last_hidden_state
                     output_rows.suffixes(h[:len(row)] for h, row in zip(states, rows))
@@ -215,5 +237,5 @@ class DenseText(PagedText, Backbone):
                         output_rows.prefix(states[0, :hi - lo])
                     output_rows.suffixes(h[hi - lo:len(row)] for h, row in zip(states, rows))
                 del states
-            del cache
+            del cache, views
         return {FINAL: output_rows.finish()}

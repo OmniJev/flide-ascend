@@ -13,6 +13,10 @@ import flide_ascend
 def dependency_graph():
     root = Path(flide_ascend.__file__).parent
     allowed = {
+        "flide_ascend.backbones.segments": {"flide_ascend.backbones.tree_attention"},
+        "flide_ascend.runtime.prefill": {"flide_ascend.runtime.replay"},
+        "flide_ascend.runtime.audio_windows": {"flide_ascend.runtime.replay"},
+        "flide_ascend.runtime.flat_graph": {"flide_ascend.runtime.replay"},
         "flide_ascend.kernels.packed_ops": {
             "flide_ascend.kernels.pointwise",
             "flide_ascend.kernels.attention_math",
@@ -36,32 +40,53 @@ def dependency_graph():
             "flide_ascend.kernels.pointwise",
         },
         "flide_ascend.backbones.gdn": {
+            "flide_ascend.backbones.projections",
             "flide_ascend.kernels.extra_ops",
             "flide_ascend.kernels.perf_ops",
             "flide_ascend.kernels.pointwise",
             "flide_ascend.kernels.delta",
         },
         "flide_ascend.kernels.gemma_ops": {"flide_ascend.kernels.pointwise"},
+        "flide_ascend.formats.audio": {"flide_ascend.precision"},
         "flide_ascend.precision": {"flide_ascend.backbones.gdn"},
         "flide_ascend.backbones.dense": {
+            "flide_ascend.backbones.segments",
+            "flide_ascend.backbones.gemma_flat",
+            "flide_ascend.backbones.projections",
             "flide_ascend.backbones.fused",
+            "flide_ascend.runtime.flat_graph",
             "flide_ascend.runtime.prefill",
             "flide_ascend.kernels.gemma_ops",
             "flide_ascend.runtime.execution",
             "flide_ascend.runtime.sessions",
         },
+        "flide_ascend.backbones.gemma_flat": {
+            "flide_ascend.backbones.projections", "flide_ascend.backbones.segments",
+        },
+        "flide_ascend.backbones.flat": {
+            "flide_ascend.backbones.gdn", "flide_ascend.kernels.attention",
+            "flide_ascend.backbones.projections", "flide_ascend.backbones.segments",
+        },
         "flide_ascend.backbones.onejev": {
+            "flide_ascend.backbones.segments",
+            "flide_ascend.backbones.projections",
+            "flide_ascend.backbones.flat",
             "flide_ascend.backbones.vision",
             "flide_ascend.backbones.fused",
             "flide_ascend.runtime.execution",
             "flide_ascend.runtime.sessions",
             "flide_ascend.backbones.gdn",
+            "flide_ascend.runtime.flat_graph",
             "flide_ascend.runtime.prefill",
         },
         "flide_ascend.backbones.audio_jev_tiny": {
+            "flide_ascend.backbones.projections",
+            "flide_ascend.backbones.flat",
+            "flide_ascend.runtime.audio_windows",
             "flide_ascend.backbones.fused",
             "flide_ascend.runtime.execution",
             "flide_ascend.backbones.gdn",
+            "flide_ascend.runtime.flat_graph",
             "flide_ascend.runtime.prefill",
         },
         "flide_ascend.platform": {

@@ -41,7 +41,7 @@ flide serve --model OmniJev/OneJev1.6-0.8B --name onejev \
 
 ## Install and serve with Docker
 
-On Linux (x86_64 or ARM64), set Ascend Docker Runtime as the default. Docker pulls the matching architecture for your host. The [`omnijev/flide:ascend`](https://hub.docker.com/r/omnijev/flide/tags?name=ascend) image on Docker Hub includes CANN, Flide 0.2.5 and Flide Ascend 0.1.0.
+On Linux (x86_64 or ARM64), set Ascend Docker Runtime as the default. Docker pulls the matching architecture for your host. The [`omnijev/flide:ascend`](https://hub.docker.com/r/omnijev/flide/tags?name=ascend) tag tracks releases. The Dockerfile in this repository builds an image with CANN, Flide 0.2.5 and Flide Ascend 0.1.1.
 
 ```bash
 docker pull omnijev/flide:ascend
@@ -126,6 +126,23 @@ JSON
 ```
 
 `answers.text.noul` is the probability that the image contains text.
+
+## Concurrent inference
+
+On 910B, 0.1.1 packs independent short requests, combines linear projections and shares each document’s prefix across its questions. Qwen models require BF16 and native GDN support. For Gemma 4 E2B, use `--dtype float16`. Short Gemma requests use a dense mask. For Audio Tiny, use `--format ascend_audio --dtype bfloat16`. The encoder, adaptor and decision heads run in FP32. No environment variables are required.
+
+Set these variables before starting the server to override the defaults.
+
+| Default | Behavior |
+|---|---|
+| `FLIDE_ASCEND_TEXT_FLAT=1` | Pack short text requests. |
+| `FLIDE_ASCEND_DOCUMENT_BATCH=1` | Share document prefixes. Set both text switches to 0 to disable text batching. |
+| `FLIDE_ASCEND_AUDIO_PROFILE=flat_packed` | Batch variable-length clips. Use `default` for separate encoding. |
+| `FLIDE_ASCEND_AUDIO_PRECISION=encoder` | Use `bf16` to disable FP32 promotion. |
+| `FLIDE_ASCEND_SDPA_BUCKETS=1` | Batch short attention sequences by length. Set to 0 for separate calls. |
+| `FLIDE_ASCEND_FLAT_GRAPH=0` | Keep one-dimensional graph replay off. |
+
+On one 910B3, eight staggered clients saw **3.93–9.44×** lower median latency across the five models compared with independent native calls. Audio Tiny reached **53.23 requests/s** with 32 clients. In three short rounds, 565 of 567 top choices matched. Both differences were within 0.05 between the two leading native probabilities. A separate audio diagnostic had two more near ties in 48 answers.
 
 ## Benchmark settings
 

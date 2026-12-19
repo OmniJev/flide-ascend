@@ -2,7 +2,7 @@
 from copy import deepcopy
 from math import prod
 
-from flide.states import KVArena, PAGE
+from flide.states import PAGE, KVArena
 
 
 class PagedText:

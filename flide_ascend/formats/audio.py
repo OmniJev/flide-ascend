@@ -1,9 +1,11 @@
 """Optional audio format with instance-local reuse of in-flight mel features."""
+import os
 from concurrent.futures import Future
 from hashlib import sha256
 from threading import Lock
 from weakref import WeakValueDictionary
 
+import torch
 from flide.formats import register
 from flide.formats.base import media_bytes
 from flide_qwen_audio_jev import QwenAudioJev, audio
@@ -57,6 +59,19 @@ class AscendAudio(QwenAudioJev):
         heads = super().load_heads(backbone)
         for head in heads.values():
             head.w = [(w.to(backbone.dtype), b.to(backbone.dtype)) for w, b in head.w]
+        auto = (getattr(backbone, "audio_profile", None) == "flat_packed"
+                and backbone.device.type == "npu" and backbone.dtype == torch.bfloat16
+                and os.getenv("FLIDE_ASCEND_DISABLE_HF32", "1") == "1"
+                and not backbone.prefill.enabled and not backbone.flat_graph.enabled)
+        precision = os.getenv("FLIDE_ASCEND_AUDIO_PRECISION", "encoder" if auto else "bf16")
+        if precision not in ("encoder", "bf16", "mlp"):
+            raise ValueError("expected encoder, bf16 or mlp for FLIDE_ASCEND_AUDIO_PRECISION")
+        if precision != "bf16":
+            from types import SimpleNamespace
+
+            from ..precision import audio_precision
+
+            audio_precision(SimpleNamespace(backbone=backbone, heads=heads), precision)
         return heads
 
     def _clips(self, request):
