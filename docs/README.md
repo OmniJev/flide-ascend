@@ -142,7 +142,21 @@ Set these variables before starting the server to override the defaults.
 | `FLIDE_ASCEND_SDPA_BUCKETS=1` | Batch short attention sequences by length. Set to 0 for separate calls. |
 | `FLIDE_ASCEND_FLAT_GRAPH=0` | Keep one-dimensional graph replay off. |
 
-On one 910B3, eight staggered clients saw **3.93–9.44×** lower median latency across the five models compared with independent native calls. Audio Tiny reached **53.23 requests/s** with 32 clients. In three short rounds, 565 of 567 top choices matched. Both differences were within 0.05 between the two leading native probabilities. A separate audio diagnostic had two more near ties in 48 answers.
+### Concurrent performance on Ascend 910B3
+
+Clients started 2 ms apart on one 910B3. Each client sent one warm-up request and three timed requests, sending the next as soon as a response arrived. Speedup is native median HTTP latency (P50) divided by Flide P50, before rounding.
+
+| Model | Concurrency | Native P50 | Flide P50 | Speedup |
+|---|---:|---:|---:|---:|
+| Qwen3.5 0.8B | 8 | 893 ms | 166 ms | **5.39×** |
+| OneJev1.6 0.8B | 8 | 1823 ms | 196 ms | **9.30×** |
+| Open-Jev 2B | 8 | 842 ms | 214 ms | **3.93×** |
+| Gemma 4 E2B | 8 | 1219 ms | 285 ms | **4.27×** |
+| Qwen-Audio-3.1-Jev-Tiny | 8 | 2157 ms | 229 ms | **9.44×** |
+| Qwen-Audio-3.1-Jev-Tiny | 16 | 4133 ms | 302 ms | **13.69×** |
+| Qwen-Audio-3.1-Jev-Tiny | 32 | 8741 ms | 587 ms | **14.90×** |
+
+Audio Tiny reached **53.23 requests/s** with 32 clients. Including a separate OneJev RACE test, 565 of 567 top choices matched. In both disagreements, the two highest native probabilities differed by less than 0.05. A separate audio diagnostic had two more near ties in 48 answers.
 
 ## Benchmark settings
 
